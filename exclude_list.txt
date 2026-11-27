@@ -1,0 +1,35 @@
+# ==============================================================
+#  PROPERTY VALUES TO REMOVE
+# ==============================================================
+#  Any row whose "Property" matches a line below is dropped.
+#  - One value per line. Capital letters don't matter.
+#  - Lines starting with # are ignored (notes).
+#  - To stop removing something, put # in front of it.
+#  - To remove something new, just type it on a new line and save.
+#
+#  Tip: the "Summary" tab of every output file lists all the
+#  Property values in that day's report, so you can copy names
+#  exactly from there.
+# ==============================================================
+
+apple-acc
+case
+chargers
+com-pher
+computer
+crockery
+dig-acce
+ear-buds
+ext wnty-av
+ext wnty-dig
+ext wnty-ha
+ext wnty-ha2
+ext wnty-ha3
+ext wnty-mob
+ext wnty-sa
+mobile
+neckband
+pow-bank
+swatch
+tab
+temper
