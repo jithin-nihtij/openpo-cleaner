@@ -10,7 +10,7 @@ Turns the daily "OpenPO_Report_<date>.xlsx" download into a cleaned workbook:
   Age over 15      - rows with Age Days greater than 15
   Age 15 or less   - rows with Age Days 15 or less (exactly 15 lands here)
   Stock vs Open PO - only when the smart stock file is picked too: each brand's
-                     stock and open PO, with + to see its products
+                     stock and open PO, with + to see its item codes
 
 How to run: double-click (a file picker opens) or drag the report onto the
 program. The result is saved next to the original as
@@ -206,26 +206,30 @@ def stock_vs_openpo(stock_path: Path, res: dict, exclusions: list[str]) -> pd.Da
         po[col] = po[col].fillna("(blank)").astype(str).str.strip()
     po[PO_OPEN_COL] = pd.to_numeric(po[PO_OPEN_COL], errors="coerce").fillna(0)
 
-    brand_stock = stock.groupby(STOCK_BRAND_COL)[STOCK_QTY_COL].sum()
-    item_stock = stock.groupby(STOCK_ITEM_COL)[STOCK_QTY_COL].sum()
-    brand_po = po.groupby(BRAND_COL)[PO_OPEN_COL].sum()
-    products = (po.groupby([BRAND_COL, PO_ITEM_COL, PRODUCT_COL])[PO_OPEN_COL].sum()
-                .reset_index())
-    products["Stock"] = products[PO_ITEM_COL].map(item_stock).fillna(0)
+    # One row per item code from either file; matched on Item (stock) = ItemCode (PO)
+    st = (stock.groupby(STOCK_ITEM_COL)
+          .agg(StockBrand=(STOCK_BRAND_COL, "first"), Stock=(STOCK_QTY_COL, "sum")))
+    op = (po.groupby(PO_ITEM_COL)
+          .agg(POBrand=(BRAND_COL, "first"), OpenPO=(PO_OPEN_COL, "sum")))
+    items = st.join(op, how="outer")
+    items.index.name = "Item"
+    items = items.reset_index()
+    items["Brand"] = items["StockBrand"].fillna(items["POBrand"])
+    items[["Stock", "OpenPO"]] = items[["Stock", "OpenPO"]].fillna(0)
 
     rows = []
-    for brand in sorted(set(brand_stock.index) | set(brand_po.index), key=str.casefold):
-        rows.append(("brand", brand, brand_stock.get(brand, 0), brand_po.get(brand, 0)))
-        sub = products[products[BRAND_COL] == brand].sort_values(PRODUCT_COL, key=lambda c: c.str.casefold())
-        for _, p in sub.iterrows():
-            rows.append(("product", p[PRODUCT_COL], p["Stock"], p[PO_OPEN_COL]))
+    for brand in sorted(items["Brand"].unique(), key=str.casefold):
+        sub = items[items["Brand"] == brand].sort_values("Item", key=lambda c: c.str.casefold())
+        rows.append(("brand", brand, sub["Stock"].sum(), sub["OpenPO"].sum()))
+        for t in sub.itertuples(index=False):
+            rows.append(("product", t.Item, t.Stock, t.OpenPO))
     return pd.DataFrame(rows, columns=["level", "Brand", "Stock", "Open PO"])
 
 
 def write_stock_tab(wb, table: pd.DataFrame):
     ws = wb.create_sheet("Stock vs Open PO")
     ws.sheet_properties.outlinePr.summaryBelow = False
-    for col, name in enumerate(["Brand", "Stock", "Open PO"], 1):
+    for col, name in enumerate(["Brand / Item Code", "Stock", "Open PO"], 1):
         cell = ws.cell(row=1, column=col, value=name)
         cell.fill, cell.font = HEADER_FILL, HEADER_FONT
     brands = table[table.level == "brand"]
@@ -253,7 +257,7 @@ def write_stock_tab(wb, table: pd.DataFrame):
             ws.row_dimensions[last_brand_row].collapsed = True
         r += 1
     ws.freeze_panes = "A3"
-    ws.column_dimensions["A"].width = 60
+    ws.column_dimensions["A"].width = 30
     ws.column_dimensions["B"].width = 12
     ws.column_dimensions["C"].width = 12
 
