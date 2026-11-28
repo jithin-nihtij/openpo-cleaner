@@ -12,7 +12,7 @@
 #  exactly from there.
 # ==============================================================
 
-test-acc
+removed-test-acc
 apple-acc
 case
 chargers
