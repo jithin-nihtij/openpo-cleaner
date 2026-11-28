@@ -124,8 +124,10 @@ def clean(src: Path, exclusions: list[str]) -> dict:
     pivot.index.name = "Product Name"
     pivot.columns.name = None
 
-    over = kept[kept[AGE_COL] > AGE_LIMIT].sort_values(AGE_COL, ascending=False)
-    upto = kept[kept[AGE_COL] <= AGE_LIMIT].sort_values(AGE_COL, ascending=False)
+    # Age tabs: brand A to Z, then product, then oldest first within a product
+    age_order = dict(by=[BRAND_COL, PRODUCT_COL, AGE_COL], ascending=[True, True, False])
+    over = kept[kept[AGE_COL] > AGE_LIMIT].sort_values(**age_order)
+    upto = kept[kept[AGE_COL] <= AGE_LIMIT].sort_values(**age_order)
     no_age = kept[kept[AGE_COL].isna()]
 
     return dict(raw_rows=len(raw), df=df, kept=kept, removed=int(removed_mask.sum()),
