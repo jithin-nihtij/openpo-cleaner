@@ -9,6 +9,8 @@ Turns the daily "OpenPO_Report_<date>.xlsx" download into a cleaned workbook:
                      total Order Qty in the cells
   Age over 15      - rows with Age Days greater than 15
   Age 15 or less   - rows with Age Days 15 or less (exactly 15 lands here)
+  Stock vs Open PO - only when the smart stock file is picked too: each brand's
+                     stock and open PO, with + to see its products
 
 How to run: double-click (a file picker opens) or drag the report onto the
 program. The result is saved next to the original as
@@ -42,6 +44,15 @@ AGE_COL = "Age Days"
 QTY_COL = "OrderQty"
 AGE_LIMIT = 15  # "over" means > 15; 15 itself goes in the "15 or less" tab
 EXCLUDE_FILE = "exclude_list.txt"
+
+# Smart stock file (optional second file)
+STOCK_SHEET = "Branch x Item"
+STOCK_ITEM_COL = "Item"
+STOCK_BRAND_COL = "Brand"
+STOCK_CATEGORY_COL = "Category"   # exclude list is applied to this column
+STOCK_QTY_COL = "Sellable"
+PO_ITEM_COL = "ItemCode"
+PO_OPEN_COL = "OpenQty"
 
 DEFAULT_EXCLUDE_TEXT = """# Property values to remove, one per line. Lines starting with # are ignored.
 Case
@@ -130,7 +141,8 @@ def clean(src: Path, exclusions: list[str]) -> dict:
     upto = kept[kept[AGE_COL] <= AGE_LIMIT].sort_values(**age_order)
     no_age = kept[kept[AGE_COL].isna()]
 
-    return dict(raw_rows=len(raw), df=df, kept=kept, removed=int(removed_mask.sum()),
+    raw_kept = raw.loc[df.index[~removed_mask]]
+    return dict(raw_rows=len(raw), df=df, raw_kept=raw_kept, kept=kept, removed=int(removed_mask.sum()),
                 prop_counts=prop_counts, prop_brand=prop_brand, pivot=pivot, over=over, upto=upto,
                 no_age=len(no_age), exclusions=exclusions)
 
@@ -163,6 +175,89 @@ def style_table(ws, number_formats=None, total_row=False, total_col=False):
                 row[0].fill = TOTAL_FILL
 
 
+def is_stock_file(path: Path) -> bool:
+    try:
+        return STOCK_SHEET in pd.ExcelFile(path).sheet_names
+    except Exception:
+        return False
+
+
+def stock_vs_openpo(stock_path: Path, res: dict, exclusions: list[str]) -> pd.DataFrame:
+    """Rows for the Stock vs Open PO tab: one 'brand' row then its 'product' rows."""
+    stock = pd.read_excel(stock_path, sheet_name=STOCK_SHEET)
+    stock.columns = [str(c).strip() for c in stock.columns]
+    need = [STOCK_ITEM_COL, STOCK_BRAND_COL, STOCK_CATEGORY_COL, STOCK_QTY_COL]
+    missing = [c for c in need if c not in stock.columns]
+    if missing:
+        raise ValueError("The smart stock file is missing these columns:\n  " + "\n  ".join(missing))
+    stock = stock.dropna(subset=[STOCK_BRAND_COL])
+    stock = stock[stock[STOCK_BRAND_COL].astype(str).str.strip().str.upper() != "TOTAL"]
+    excl = {norm(v) for v in exclusions}
+    stock = stock[~stock[STOCK_CATEGORY_COL].fillna("").map(norm).isin(excl)].copy()
+    stock[STOCK_BRAND_COL] = stock[STOCK_BRAND_COL].astype(str).str.strip()
+    stock[STOCK_ITEM_COL] = stock[STOCK_ITEM_COL].astype(str).str.strip()
+    stock[STOCK_QTY_COL] = pd.to_numeric(stock[STOCK_QTY_COL], errors="coerce").fillna(0)
+
+    po = res["raw_kept"]
+    if PO_OPEN_COL not in po.columns:
+        raise ValueError(f"The Open PO report has no '{PO_OPEN_COL}' column.")
+    po = po[[BRAND_COL, PO_ITEM_COL, PRODUCT_COL, PO_OPEN_COL]].copy()
+    for col in (BRAND_COL, PO_ITEM_COL, PRODUCT_COL):
+        po[col] = po[col].fillna("(blank)").astype(str).str.strip()
+    po[PO_OPEN_COL] = pd.to_numeric(po[PO_OPEN_COL], errors="coerce").fillna(0)
+
+    brand_stock = stock.groupby(STOCK_BRAND_COL)[STOCK_QTY_COL].sum()
+    item_stock = stock.groupby(STOCK_ITEM_COL)[STOCK_QTY_COL].sum()
+    brand_po = po.groupby(BRAND_COL)[PO_OPEN_COL].sum()
+    products = (po.groupby([BRAND_COL, PO_ITEM_COL, PRODUCT_COL])[PO_OPEN_COL].sum()
+                .reset_index())
+    products["Stock"] = products[PO_ITEM_COL].map(item_stock).fillna(0)
+
+    rows = []
+    for brand in sorted(set(brand_stock.index) | set(brand_po.index), key=str.casefold):
+        rows.append(("brand", brand, brand_stock.get(brand, 0), brand_po.get(brand, 0)))
+        sub = products[products[BRAND_COL] == brand].sort_values(PRODUCT_COL, key=lambda c: c.str.casefold())
+        for _, p in sub.iterrows():
+            rows.append(("product", p[PRODUCT_COL], p["Stock"], p[PO_OPEN_COL]))
+    return pd.DataFrame(rows, columns=["level", "Brand", "Stock", "Open PO"])
+
+
+def write_stock_tab(wb, table: pd.DataFrame):
+    ws = wb.create_sheet("Stock vs Open PO")
+    ws.sheet_properties.outlinePr.summaryBelow = False
+    for col, name in enumerate(["Brand", "Stock", "Open PO"], 1):
+        cell = ws.cell(row=1, column=col, value=name)
+        cell.fill, cell.font = HEADER_FILL, HEADER_FONT
+    brands = table[table.level == "brand"]
+    r = 2
+    for col, val in enumerate(["Grand Total", brands["Stock"].sum(), brands["Open PO"].sum()], 1):
+        cell = ws.cell(row=r, column=col, value=val)
+        cell.font, cell.fill = HEADER_FONT, HEADER_FILL
+        if col > 1:
+            cell.number_format = "#,##0"
+    r += 1
+    last_brand_row = None
+    for t in table.itertuples(index=False):
+        ws.cell(row=r, column=1, value=t.Brand)
+        ws.cell(row=r, column=2, value=t.Stock).number_format = "#,##0"
+        ws.cell(row=r, column=3, value=t[3]).number_format = "#,##0"
+        if t.level == "brand":
+            for c in range(1, 4):
+                ws.cell(row=r, column=c).font = TOTAL_FONT
+                ws.cell(row=r, column=c).fill = TOTAL_FILL
+            last_brand_row = r
+        else:
+            ws.cell(row=r, column=1).alignment = Alignment(indent=2)
+            ws.row_dimensions[r].outlineLevel = 1
+            ws.row_dimensions[r].hidden = True
+            ws.row_dimensions[last_brand_row].collapsed = True
+        r += 1
+    ws.freeze_panes = "A3"
+    ws.column_dimensions["A"].width = 60
+    ws.column_dimensions["B"].width = 12
+    ws.column_dimensions["C"].width = 12
+
+
 def write_property_breakdown(ws, start, res):
     """Property list on the Summary tab. Each Property row has a + button in
     the left margin; clicking it shows that Property's brands and counts."""
@@ -192,7 +287,7 @@ def write_property_breakdown(ws, start, res):
             r += 1
 
 
-def write_output(src: Path, res: dict) -> Path:
+def write_output(src: Path, res: dict, stock_table=None) -> Path:
     out = src.with_name(f"{src.stem} - Cleaned.xlsx")
     try:
         if out.exists():
@@ -235,6 +330,8 @@ def write_output(src: Path, res: dict) -> Path:
 
         for name in ("Clean Data", f"Age over {AGE_LIMIT}", f"Age {AGE_LIMIT} or less"):
             style_table(wb[name], fmts)
+        if stock_table is not None:
+            write_stock_tab(wb, stock_table)
         pv = wb["Brand x Product"]
         style_table(pv, total_row=True, total_col=True)
         pv.row_dimensions[1].height = 32
@@ -244,19 +341,19 @@ def write_output(src: Path, res: dict) -> Path:
 
 
 # -------------------------------------------------------------------- main --
-def pick_file():
+def pick_files():
     if len(sys.argv) > 1:
-        return Path(sys.argv[1])
+        return [Path(a) for a in sys.argv[1:]]
     import tkinter as tk
     from tkinter import filedialog
     root = tk.Tk()
     root.withdraw()
-    name = filedialog.askopenfilename(
-        title="Choose today's Open PO report",
+    names = filedialog.askopenfilenames(
+        title="Choose the Open PO report (Ctrl+click to add the smart stock file too)",
         filetypes=[("Excel files", "*.xlsx *.xls"), ("All files", "*.*")],
     )
     root.destroy()
-    return Path(name) if name else None
+    return [Path(n) for n in names]
 
 
 def message(title, text, error=False):
@@ -273,12 +370,21 @@ def message(title, text, error=False):
 
 def main():
     try:
-        src = pick_file()
-        if not src:
+        files = pick_files()
+        if not files:
             return
+        stock_files = [f for f in files if is_stock_file(f)]
+        po_files = [f for f in files if f not in stock_files]
+        if len(po_files) != 1 or len(stock_files) > 1:
+            message("Open PO Cleaner",
+                    "Please pick one Open PO report, and optionally one smart stock file.",
+                    error=True)
+            return
+        src = po_files[0]
         exclusions = load_exclusions(app_folder())
         res = clean(src, exclusions)
-        out = write_output(src, res)
+        stock_table = stock_vs_openpo(stock_files[0], res, exclusions) if stock_files else None
+        out = write_output(src, res, stock_table)
         if os.name == "nt":
             os.startfile(out)  # opens the result in Excel
         else:
